@@ -1,180 +1,290 @@
 name: Release Build
 
 on:
-  push:
-    branches:
-      - main
-    paths-ignore:
-      - '**.md'
-      - '.github/**'
-      - '!.github/workflows/release.yml'
-      - '!.github/scripts/**'
+  schedule:
+    - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
-      publish:
-        description: 'Post the APK to the Telegram channel'
+      validate_only:
+        description: 'Build with placeholder credentials; never sign or publish'
         type: boolean
-        default: true
-      release_tag:
-        description: 'Optional tag (e.g. v13.4.6 or auto) for a full GitHub release'
-        type: string
-        required: false
-        default: ''
-      title:
-        description: 'Optional custom GitHub release title'
-        type: string
-        required: false
-        default: ''
-      notes:
-        description: 'Optional release changelog (overrides commit body)'
-        type: string
-        required: false
-        default: ''
+        default: false
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: exteraless-stable-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM: exteraless/exteraless
 
 jobs:
-  build:
-    name: Gradle Build
+  resolve:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     outputs:
-      build_timestamp: ${{ steps.release_build_step.outputs.build_timestamp }}
-    env:
-      CCACHE_COMPILERCHECK: "%compiler% -dumpmachine; %compiler% -dumpversion"
-      CCACHE_HARDLINK: "true"
-      CCACHE_NOHASHDIR: "true"
-      CCACHE_MAXSIZE: "2G"
-      NATIVE_TARGET: "universal"
+      build: ${{ steps.release.outputs.build }}
+      test_only: ${{ steps.release.outputs.test_only }}
+      tag: ${{ steps.release.outputs.tag }}
+      sha: ${{ steps.release.outputs.sha }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 1
-          submodules: recursive
-      - name: Set up JDK
-        uses: actions/setup-java@v5
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-      - name: Set up Python for Chaquopy
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Point Chaquopy at that Python
-        run: echo "CHAQUOPY_BUILD_PYTHON=$(which python3.11 || which python)" >> $GITHUB_ENV
-      - name: Set up Ccache
-        uses: hendrikmuhs/ccache-action@v1.2.23
-        with:
-          key: android-ndk
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v6
-      - name: Set up Android SDK Tools
-        uses: android-actions/setup-android@v4
-        with:
-          packages: "build-tools;36.0.0 ndk;27.2.12479018 platforms;android-37.0"
-      - name: Install Native Build Dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --no-install-recommends --yes nasm
-      - name: Configure Android SDK Path
-        run: |
-          echo "sdk.dir=${ANDROID_HOME}" >> local.properties
-      - name: Modify Gradle JVM Args
-        run: |
-          MEMORY_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
-          MEMORY_GB=$((MEMORY_KB / 1024 / 1024))
-          echo "Detected memory size: ${MEMORY_GB}GB"
-          if [ $MEMORY_GB -ge 12 ]; then
-            sed -i '/^org\.gradle\.jvmargs=/d' gradle.properties
-            echo "org.gradle.jvmargs=-Xmx8G -XX:MaxMetaspaceSize=2G -XX:+UseParallelGC -XX:+HeapDumpOnOutOfMemoryError -Dfile.encoding=UTF-8" >> gradle.properties
-          fi
-          cat gradle.properties
-      - name: Restore signing key
-        env:
-          RELEASE_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
-        run: |
-          if [ -n "$RELEASE_KEYSTORE" ]; then
-            echo "$RELEASE_KEYSTORE" | base64 -d > TMessagesProj/release.keystore
-            echo "signing key restored"
-          else
-            echo "RELEASE_KEYSTORE не задан — сборка подпишется отладочным ключом"
-          fi
-      - name: Release Build
-        id: release_build_step
-        env:
-          COMMIT_ID: ${{ github.event.head_commit.id || github.sha }}
-        run: |
-          export LOCAL_PROPERTIES="${{ secrets.LOCAL_PROPERTIES }}"
-          export BUILD_TIMESTAMP=$(date +%s)
-          echo "build_timestamp=$BUILD_TIMESTAMP" >> "$GITHUB_OUTPUT"
-          ./gradlew TMessagesProj:assembleRelease
-      - name: Upload arm64-v8a Artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: Release
-          path: |
-            TMessagesProj/build/outputs/apk/release/*.apk
-      - name: Prepare release notes
-        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.publish) && !contains(github.event.head_commit.message, '[skip publish]') }}
+      - name: Resolve latest stable upstream release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
-          INPUT_TITLE: ${{ inputs.title }}
-          INPUT_NOTES: ${{ inputs.notes }}
-        run: python3 .github/scripts/build_release_notes.py
-      - name: Publish GitHub release
-        if: ${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish) && !contains(github.event.head_commit.message, '[skip publish]') }}
-        env:
-          GH_TOKEN: ${{ github.token }}
+          READY: ${{ secrets.TELEGRAM_APP_ID != '' && secrets.TELEGRAM_APP_HASH != '' && secrets.FIREBASE_CONFIG != '' && secrets.RELEASE_KEYSTORE != '' && secrets.KEYSTORE_PASS != '' && secrets.RELEASE_CERT_SHA256 != '' }}
+          TEST_ONLY: ${{ inputs.validate_only == true }}
+        shell: bash
         run: |
-          if [ "$CI_IS_PRERELEASE" = "true" ]; then
-            PRERELEASE_FLAGS=(--prerelease --latest=false)
-          else
-            PRERELEASE_FLAGS=(--prerelease=false --latest)
-          fi
-          if gh release view "$CI_RELEASE_TAG" >/dev/null 2>&1; then
-            gh release edit "$CI_RELEASE_TAG" \
-              --title "$CI_RELEASE_TITLE" \
-              --notes-file "$CI_GITHUB_BODY_FILE" \
-              "${PRERELEASE_FLAGS[@]}"
-            gh release upload "$CI_RELEASE_TAG" TMessagesProj/build/outputs/apk/release/*.apk --clobber
-          else
-            gh release create "$CI_RELEASE_TAG" TMessagesProj/build/outputs/apk/release/*.apk \
-              --target "$GITHUB_SHA" \
-              "${PRERELEASE_FLAGS[@]}" \
-              --title "$CI_RELEASE_TITLE" \
-              --notes-file "$CI_GITHUB_BODY_FILE"
-          fi
-          RELEASE_URL=$(gh release view "$CI_RELEASE_TAG" --json url -q .url 2>/dev/null || true)
-          if [ -n "$RELEASE_URL" ]; then
-            echo "CI_RELEASE_URL=$RELEASE_URL" >> "$GITHUB_ENV"
-          fi
-          if [ "$CI_IS_PRERELEASE" = "true" ]; then
-            gh release list --limit 100 --json tagName,isPrerelease,createdAt \
-              -q '[.[] | select(.isPrerelease and (.tagName | startswith("ci-")))] | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' |
-              while read -r old; do
-                gh release delete "$old" --yes --cleanup-tag
-              done
-          fi
-      - name: Send APK to Telegram
-        if: ${{ (github.event_name != 'workflow_dispatch' || inputs.publish) && !contains(github.event.head_commit.message, '[skip publish]') }}
-        env:
-          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-          TG_API_ID: ${{ secrets.TG_API_ID }}
-          TG_API_HASH: ${{ secrets.TG_API_HASH }}
-          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-          COMMIT_SHA: ${{ github.sha }}
-          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          if [ -z "$TG_BOT_TOKEN" ] || [ -z "$TG_API_ID" ] || [ -z "$TG_API_HASH" ] || [ -z "$TG_CHAT_ID" ]; then
-            echo "секреты Telegram не заданы — отправка пропущена"
+          set -euo pipefail
+          echo "build=false" >> "$GITHUB_OUTPUT"
+          echo "test_only=$TEST_ONLY" >> "$GITHUB_OUTPUT"
+          if [[ "$TEST_ONLY" != true && "$READY" != true ]]; then
+            echo "::notice::Set TELEGRAM_APP_ID, TELEGRAM_APP_HASH, FIREBASE_CONFIG and release signing secrets before publishing."
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then exit 1; fi
             exit 0
           fi
-          pip install --quiet kurigram tgcrypto
-          python3 .github/scripts/send_apk.py
+          gh api "repos/$UPSTREAM/releases/latest" > "$RUNNER_TEMP/upstream-release.json"
+          tag=$(jq -er 'select(.draft == false and .prerelease == false) | .tag_name' "$RUNNER_TEMP/upstream-release.json")
+          if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected upstream stable tag format; review the release manually."
+            exit 1
+          fi
+          sha=$(gh api "repos/$UPSTREAM/commits/$tag" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$TEST_ONLY" != true ]]; then
+            if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > "$RUNNER_TEMP/existing.json" 2> "$RUNNER_TEMP/existing.err"; then
+              if jq -e '.draft == false' "$RUNNER_TEMP/existing.json" >/dev/null; then
+                jq -e 'any(.assets[]; .name | endswith(".apk")) and any(.assets[]; .name == "source.patch") and any(.assets[]; .name == "source.json")' "$RUNNER_TEMP/existing.json" >/dev/null
+                echo "Already published $tag"
+                exit 0
+              fi
+              echo "Resuming a previous draft for $tag"
+            elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/existing.err"; then
+              cat "$RUNNER_TEMP/existing.err"
+              exit 1
+            fi
+          fi
+          printf 'tag=%s\nsha=%s\nbuild=true\n' "$tag" "$sha" >> "$GITHUB_OUTPUT"
+          echo "Building $tag from $sha"
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    outputs:
+      build_tools: ${{ steps.prepare.outputs.build_tools }}
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      COMMIT_ID: ${{ needs.resolve.outputs.sha }}
+      TEST_ONLY: ${{ needs.resolve.outputs.test_only }}
+      NATIVE_TARGET: universal
+      CCACHE_MAXSIZE: 2G
+    steps:
+      - name: Checkout fork automation
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          path: controller
+          sparse-checkout: .github
+      - name: Checkout exact upstream release
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: exteraless/exteraless
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 1
+          submodules: recursive
+          path: source
+      - name: Apply minimal patch and capture build provenance
+        id: prepare
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git -C source rev-parse HEAD)" == "$COMMIT_ID" ]]
+          python3 controller/.github/scripts/fork_prepare.py source --repo "$GITHUB_REPOSITORY"
+          git -C source diff --check
+          git -C source diff --stat
+          mkdir -p "$RUNNER_TEMP/package"
+          git -C source diff --binary > "$RUNNER_TEMP/package/source.patch"
+          python3 - <<'PY'
+          import json, os, pathlib, re, subprocess
+          src = pathlib.Path("source")
+          p = dict(line.split("=", 1) for line in (src/"gradle.properties").read_text().splitlines() if "=" in line and not line.startswith("#"))
+          assert p["APP_PACKAGE"] == "org.telegram.messenger"
+          assert "v" + p["APP_VERSION_NAME"] == os.environ["TAG"], "Tag/version mismatch"
+          ci = (src/".github/workflows/release.yml").read_text()
+          packages = re.search(r'packages:\s*["\'](build-tools;[\d.]+\s+ndk;[\d.]+\s+platforms;android-[\d.]+)["\']', ci)
+          java = re.search(r"java-version:\s*['\"](\d+)['\"]", ci)
+          python = re.search(r"python-version:\s*['\"](\d+\.\d+)['\"]", ci)
+          assert packages and java and python, "Upstream toolchain changed; update the workflow"
+          tools = packages[1].split()[0].split(";")[1]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"packages={packages[1]}\njava={java[1]}\npython={python[1]}\nbuild_tools={tools}\n")
+          data = {"upstream": os.environ["UPSTREAM"], "tag": os.environ["TAG"],
+                  "upstream_commit": os.environ["COMMIT_ID"], "automation_commit": os.environ["GITHUB_SHA"],
+                  "package": p["APP_PACKAGE"], "version": p["APP_VERSION_NAME"], "version_code": int(p["APP_VERSION_CODE"]),
+                  "architectures": ["arm64-v8a", "x86_64"],
+                  "submodules": subprocess.check_output(["git", "-C", "source", "submodule", "status", "--recursive"], text=True).splitlines()}
+          (pathlib.Path(os.environ["RUNNER_TEMP"])/"package"/"source.json").write_text(json.dumps(data, indent=2) + "\n")
+          PY
+      - name: Set up Java
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: ${{ steps.prepare.outputs.java }}
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: ${{ steps.prepare.outputs.python }}
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          cache-disabled: true
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: ${{ steps.prepare.outputs.packages }}
+      - name: Native build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nasm ccache
+          ccache --max-size 2G
+      - name: Build without release signing secrets
+        working-directory: source
+        env:
+          TELEGRAM_APP_ID: ${{ secrets.TELEGRAM_APP_ID }}
+          TELEGRAM_APP_HASH: ${{ secrets.TELEGRAM_APP_HASH }}
+          FIREBASE_CONFIG: ${{ secrets.FIREBASE_CONFIG }}
+          MAPS_API_KEY: ${{ secrets.MAPS_API_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Never publish a validation build or fall back to upstream credentials.
+          if [[ "$TEST_ONLY" == true ]]; then
+            export TELEGRAM_APP_ID=999999
+            export TELEGRAM_APP_HASH=00000000000000000000000000000000
+            export FIREBASE_CONFIG='{"project_info":{"project_number":"123456789012","project_id":"validation-only"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789012:android:0123456789abcdef","android_client_info":{"package_name":"org.telegram.messenger"}},"api_key":[{"current_key":"AIzaSyValidationOnlyNotARealFirebaseKey"}]}],"configuration_version":"1"}'
+            export MAPS_API_KEY=validation-only
+          fi
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          export CHAQUOPY_BUILD_PYTHON="$(command -v python)"
+          export BUILD_TIMESTAMP="$(date +%s)"
+          python - <<'PY'
+          import json, os, pathlib, re
+          assert re.fullmatch(r"[1-9]\d*", os.environ["TELEGRAM_APP_ID"]), "Invalid TELEGRAM_APP_ID"
+          assert os.environ["TELEGRAM_APP_ID"] not in {"6"}, "Supply your own API ID"
+          assert re.fullmatch(r"[a-fA-F0-9]{32}", os.environ["TELEGRAM_APP_HASH"]), "Invalid TELEGRAM_APP_HASH"
+          try:
+              config = json.loads(os.environ["FIREBASE_CONFIG"])
+              old = json.loads(pathlib.Path("TMessagesProj/google-services.json").read_text())
+              project = config["project_info"]
+              assert project["project_number"] != old["project_info"]["project_number"]
+              assert any(c["client_info"]["android_client_info"]["package_name"] == "org.telegram.messenger"
+                         and c["client_info"]["mobilesdk_app_id"].startswith("1:" + project["project_number"] + ":android:")
+                         and any(k.get("current_key") for k in c["api_key"]) for c in config["client"])
+              assert "private_key" not in config and "private_key_id" not in config
+          except (ValueError, KeyError, TypeError, AssertionError):
+              raise SystemExit("Use your own Firebase Android google-services.json for org.telegram.messenger, not a service-account key")
+          pathlib.Path("TMessagesProj/google-services.json").write_text(json.dumps(config))
+          PY
+          if [[ $(awk '/MemTotal/ {print int($2/1024/1024)}' /proc/meminfo) -ge 12 ]]; then
+            sed -i '/^org\.gradle\.jvmargs=/d' gradle.properties
+            echo 'org.gradle.jvmargs=-Xmx8G -XX:MaxMetaspaceSize=2G -XX:+UseParallelGC' >> gradle.properties
+          fi
+          ./gradlew --no-daemon :TMessagesProj:assembleRelease
+          mapfile -t apks < <(find TMessagesProj/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk')
+          [[ ${#apks[@]} -eq 1 ]] || { echo "::error::Expected one universal APK"; exit 1; }
+          apk="${apks[0]}"
+          aapt="$ANDROID_HOME/build-tools/${{ steps.prepare.outputs.build_tools }}/aapt"
+          name=$("$aapt" dump badging "$apk" | grep '^package:' | head -1)
+          code=$(jq -r .version_code "$RUNNER_TEMP/package/source.json")
+          [[ "$name" == *"name='org.telegram.messenger'"* && "$name" == *"versionCode='$code'"* ]]
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/apk-entries.txt"
+          grep -q '^lib/arm64-v8a/.*\.so$' "$RUNNER_TEMP/apk-entries.txt"
+          grep -q '^lib/x86_64/.*\.so$' "$RUNNER_TEMP/apk-entries.txt"
+          cp "$apk" "$RUNNER_TEMP/package/pre-sign.apk"
+          echo "Verified package and version code $code (universal)."
+      - name: Transfer build artifact to isolated signing job
+        if: needs.resolve.outputs.test_only != 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: to-sign
+          path: ${{ runner.temp }}/package/
+          if-no-files-found: error
+          retention-days: 1
+
+  sign_publish:
+    needs: [resolve, build]
+    if: needs.resolve.outputs.build == 'true' && needs.resolve.outputs.test_only != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.resolve.outputs.tag }}
+      SOURCE_SHA: ${{ needs.resolve.outputs.sha }}
+      BUILD_TOOLS: ${{ needs.build.outputs.build_tools }}
+    steps:
+      - name: Download build outputs (no upstream code execution)
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: to-sign
+          path: incoming
+      - name: Set up signing tools
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: build-tools;${{ needs.build.outputs.build_tools }}
+      - name: Sign and verify APK
+        env:
+          RELEASE_KEYSTORE: ${{ secrets.RELEASE_KEYSTORE }}
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+          RELEASE_CERT_SHA256: ${{ secrets.RELEASE_CERT_SHA256 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          keydir=$(mktemp -d)
+          trap 'rm -f "$keydir/release.p12" "$keydir/pass"; rmdir "$keydir"' EXIT
+          printf '%s' "$RELEASE_KEYSTORE" | base64 -d > "$keydir/release.p12"
+          printf '%s\n' "$KEYSTORE_PASS" > "$keydir/pass"
+          tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          mkdir -p release
+          final="release/exteraless-${TAG#v}-universal.apk"
+          "$tools/zipalign" -P 16 -f 4 incoming/pre-sign.apk "$RUNNER_TEMP/aligned.apk"
+          "$tools/apksigner" sign --ks "$keydir/release.p12" --ks-type PKCS12 \
+            --ks-key-alias release --ks-pass "file:$keydir/pass" --key-pass "file:$keydir/pass" \
+            --out "$final" "$RUNNER_TEMP/aligned.apk"
+          cert=$("$tools/apksigner" verify --print-certs "$final" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          [[ -n "$cert" && "${cert,,}" == "${RELEASE_CERT_SHA256,,}" ]]
+          badging=$("$tools/aapt" dump badging "$final" | grep '^package:' | head -1)
+          code=$(jq -r .version_code incoming/source.json)
+          [[ "$badging" == *"name='org.telegram.messenger'"* && "$badging" == *"versionCode='$code'"* ]]
+          cp incoming/source.patch incoming/source.json release/
+          (cd release && sha256sum ./*.apk > SHA256SUMS.txt)
+          echo "APK signature, package and version verified."
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$UPSTREAM/commits/$TAG" --jq .sha)" == "$SOURCE_SHA" ]] || { echo "::error::Upstream tag moved"; exit 1; }
+          gh api "repos/$UPSTREAM/releases/tags/$TAG" > "$RUNNER_TEMP/upstream.json"
+          jq -e '.draft == false and .prerelease == false' "$RUNNER_TEMP/upstream.json" >/dev/null
+          jq -r '.body // ""' "$RUNNER_TEMP/upstream.json" > "$RUNNER_TEMP/notes.md"
+          printf '\n\n---\nUnofficial rebuild of [%s](https://github.com/%s/releases/tag/%s) from commit [%s](https://github.com/%s/commit/%s). The exact source changes are attached as source.patch; source.json identifies the upstream tree, submodules and automation revision. Package: org.telegram.messenger.\n' \
+            "$TAG" "$UPSTREAM" "$TAG" "$SOURCE_SHA" "$UPSTREAM" "$SOURCE_SHA" >> "$RUNNER_TEMP/notes.md"
+          title=$(jq -r '.name // .tag_name' "$RUNNER_TEMP/upstream.json")
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RUNNER_TEMP/current.json" 2> "$RUNNER_TEMP/current.err"; then
+            jq -e '.draft == true' "$RUNNER_TEMP/current.json" >/dev/null
+          elif grep -q 'HTTP 404' "$RUNNER_TEMP/current.err"; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            cat "$RUNNER_TEMP/current.err"
+            exit 1
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" release/* --clobber
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
