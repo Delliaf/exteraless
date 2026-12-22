@@ -45,7 +45,7 @@ import xyz.nextalone.nagram.NaConfig;
 
 public final class GitHubUpdater {
 
-    private static final String REPO = "exteraless/exteraless";
+    private static final String REPO = "Delliaf/exteraless";
     public static final String RELEASES_URL = "https://github.com/" + REPO + "/releases";
     private static final String API = "https://api.github.com/repos/" + REPO;
     private static final long AUTO_INTERVAL = TimeUnit.HOURS.toMillis(6);
@@ -283,22 +283,7 @@ public final class GitHubUpdater {
 
     private static Boolean isNewer(Release release) throws Exception {
         Integer versionOrder = compareVersion(release);
-        if (versionOrder != null && versionOrder != 0) {
-            return versionOrder > 0;
-        }
-        String commit = BuildConfig.BUILD_COMMIT_ID;
-        if (!TextUtils.isEmpty(commit)) {
-            JSONObject compare = getJson(API + "/compare/" + commit + "..." + Uri.encode(release.tag));
-            if (compare != null) {
-                return compare.optInt("ahead_by", 0) > 0;
-            }
-        }
-        if (BuildConfig.BUILD_TIMESTAMP > 0) {
-            JSONObject item = getJson(API + "/releases/tags/" + Uri.encode(release.tag));
-            long published = item == null ? 0 : parseDate(item.optString("published_at"));
-            return published > BuildConfig.BUILD_TIMESTAMP * 1000L;
-        }
-        return versionOrder != null ? Boolean.FALSE : null;
+        return versionOrder != null && versionOrder > 0;
     }
 
     private static long parseDate(String value) {

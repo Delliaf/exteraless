@@ -16,7 +16,7 @@ import java.util.List;
 
 public class InternalPathGuardTest {
 
-    private static final String PKG = "com.exteraless.app";
+    private static final String PKG = "org.telegram.messenger";
 
     @Rule
     public TemporaryFolder temp = new TemporaryFolder();
