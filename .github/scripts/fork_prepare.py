@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply only the package, system-icon, version-code and update-source changes to an upstream checkout.
+"""Apply only the package, version-code and update-source changes to an upstream checkout.
 
 No credentials are read or written here; the release workflow injects them afterwards.
 """
@@ -84,40 +84,6 @@ def main():
                   "    }", "GitHub updater version comparison")
         # This fork only publishes stable versions (the existing UI stays intact).
         return s
-
-    # Use the original Telegram resources that already exist in Exteraless.
-    # Adaptive XML is copied from DrKLO/Telegram, commit
-    # 4a0740dc2a41e53bbb563eee9dafdcf3999bb8d7, res/mipmap-anydpi-v26.
-    # Preserve the other launcher aliases and in-app icon choices.
-    for name in ("AndroidManifest.xml", "res/xml/auth.xml", "res/xml/contacts.xml"):
-        edit(root, "TMessagesProj/src/main/" + name, lambda s: re.sub(
-            r"@mipmap/ic_launcher_exteraless(?=_round\b|\b)", "@mipmap/ic_launcher", s))
-    res = root / "TMessagesProj/src/main/res"
-    for suffix in ("", "_round"):
-        path = res / "mipmap-anydpi-v26" / f"ic_launcher{suffix}.xml"
-        xml = ('<?xml version="1.0" encoding="utf-8"?>\n'
-               '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n'
-               f'    <background android:drawable="@drawable/icon_background{suffix}" />\n'
-               f'    <foreground android:drawable="@mipmap/icon_foreground{suffix}" />\n'
-               '    <monochrome android:drawable="@drawable/icon_plane" />\n'
-               '</adaptive-icon>\n')
-        if path.exists():
-            require(path.read_text(encoding="utf-8") == xml,
-                    f"Upstream adaptive icon changed: {path.name}")
-        else:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(xml, encoding="utf-8")
-            # Include new resources in the public source.patch provenance.
-            subprocess.run(["git", "-C", str(root), "add", "-N", str(path.relative_to(root))], check=True)
-    # Default to the original notification glyph; leave the preference selectable.
-    edit(root, "TMessagesProj/src/main/kotlin/xyz/nextalone/nagram/NaConfig.kt", lambda s: exact(
-        s, r'("NotificationIcon",\s*ConfigItem\.configTypeInt,\s*)[01](?=\s*\))',
-        lambda m: m[1] + "0", "notification icon default"))
-    manifest = (root / "TMessagesProj/src/main/AndroidManifest.xml").read_text(encoding="utf-8")
-    require('android:icon="@mipmap/ic_launcher"' in manifest and
-            'android:roundIcon="@mipmap/ic_launcher_round"' in manifest and
-            '@mipmap/ic_launcher_exteraless' not in manifest,
-            "System launcher icon change did not apply")
 
     edit(root, UPDATER, redirect)
     remote = (root / REMOTE).read_text(encoding="utf-8")

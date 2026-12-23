@@ -235,7 +235,7 @@ object NaConfig {
         addConfig(
             "NotificationIcon",
             ConfigItem.configTypeInt,
-            0
+            1
         )
     val showSetReminder =
         addConfig(
