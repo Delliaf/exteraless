@@ -249,7 +249,7 @@ jobs:
           keydir=$(mktemp -d)
           trap 'rm -f "$keydir/release.p12" "$keydir/pass"; rmdir "$keydir"' EXIT
           printf '%s' "$RELEASE_KEYSTORE" | base64 -d > "$keydir/release.p12"
-          printf '%s\n' "$KEYSTORE_PASS" > "$keydir/pass"
+          printf '%s\n' "$KEYSTORE_PASS" "$KEYSTORE_PASS" > "$keydir/pass"
           tools="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
           mkdir -p release
           final="release/exteraless-${TAG#v}-universal.apk"
