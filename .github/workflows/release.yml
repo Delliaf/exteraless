@@ -166,7 +166,7 @@ jobs:
           if [[ "$TEST_ONLY" == true ]]; then
             export TELEGRAM_APP_ID=999999
             export TELEGRAM_APP_HASH=00000000000000000000000000000000
-            export FIREBASE_CONFIG='{"project_info":{"project_number":"123456789012","project_id":"validation-only"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789012:android:0123456789abcdef","android_client_info":{"package_name":"org.telegram.messenger"}},"api_key":[{"current_key":"AIzaSyValidationOnlyNotARealFirebaseKey"}]}],"configuration_version":"1"}'
+            export FIREBASE_CONFIG='{"project_info":{"project_number":"123456789012","project_id":"validation-only"},"client":[{"client_info":{"mobilesdk_app_id":"1:123456789012:android:0123456789abcdef","android_client_info":{"package_name":"org.telegram.messenger"}},"api_key":[{"current_key":"validation-only-not-a-real-firebase-key"}]}],"configuration_version":"1"}'
             export MAPS_API_KEY=validation-only
           fi
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
